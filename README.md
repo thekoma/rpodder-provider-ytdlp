@@ -50,7 +50,11 @@ How the plugin handles them:
 
 ## How it works
 
-- **`episodes`**: reads the channel's Atom feed, `https://www.youtube.com/feeds/videos.xml?channel_id=UC…`, without yt-dlp. The feed has the newest 15 uploads; Shorts are skipped. Each episode links to its `watch?v=` page, is typed `audio/mp4`, and has no audio URL, so rpodder asks for `media` when someone plays it.
+- **`episodes`**: reads two of the channel's Atom feeds, without yt-dlp. Each has the newest 15 entries.
+  - **Long-form videos**: the playlist `UULF` + the channel id after `UC`. If YouTube has no such playlist, the plugin reads the channel feed instead (`channel_id=UC…`) and skips its Shorts. The channel feed mixes videos, Shorts and lives, so on a channel that posts many Shorts it can hold one video or none.
+  - **Past live streams**: the playlist `UULV` + the same part, merged in when it exists, since many podcasts publish episodes as streams.
+  - The plugin skips entries nobody has watched yet, which are scheduled streams and premieres. They appear once they've aired, at rpodder's next full read (at least once a day), while they're still among the newest 15 of their feed.
+  - Each episode links to its `watch?v=` page, is typed `audio/mp4`, and has no audio URL, so rpodder asks for `media` when someone plays it.
 - **`resolve`**: turns a pasted address into its channel. It runs `yt-dlp -J --flat-playlist --playlist-end 1` on the channel's videos page, preceded by one `-J` on the video for a video link. The podcast gets the channel's name, description and avatar.
 - **`media`**: runs yt-dlp for one video and writes the audio straight to the file rpodder names.
   - It picks the best m4a audio (`bestaudio[ext=m4a]`, then any AAC, then any audio).
@@ -91,7 +95,7 @@ Only `check`, in rpodder's long-lived plugin process, runs `yt-dlp --version`, o
 | Age-restricted, members-only, private, upcoming or removed video; no audio format | `bad_request` |
 | The file would exceed rpodder's limit | `bad_request`: "too large" |
 | An address that isn't a YouTube channel or video | `bad_request` |
-| The channel's feed answers 404 | `bad_request`: "channel not found" |
+| Neither the long-form playlist nor the channel feed exists (404) | `bad_request`: "channel not found" |
 | HTTP 429 | `limited` |
 | HTTP 403 | `blocked` |
 | Anything else | `internal`: "yt-dlp failed" |
@@ -100,7 +104,7 @@ For an `internal` failure, the plugin logs yt-dlp's first `ERROR` line to stderr
 
 ## What it sends where
 
-- To `www.youtube.com`: the Atom feeds, and the pages yt-dlp reads for `resolve` and `media`. yt-dlp then downloads the audio from YouTube's media servers.
+- To `www.youtube.com`: two Atom feeds per channel and sync (three when the long-form playlist is missing), and the pages yt-dlp reads for `resolve` and `media`. yt-dlp then downloads the audio from YouTube's media servers.
 - To `github.com`: the yt-dlp and QuickJS-NG downloads, on first use and after an update.
 - The feed requests carry the User-Agent `rpodder-provider-ytdlp/<version> (+https://github.com/thekoma/rpodder-provider-ytdlp)`. yt-dlp sends its own.
 

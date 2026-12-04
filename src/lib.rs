@@ -148,6 +148,34 @@ impl YtDlp {
         Ok(())
     }
 
+    /// The Atom feed for one query (`channel_id` or `playlist_id`); `None`
+    /// when YouTube answers 404.
+    async fn feed(&self, query: (&str, &str)) -> Result<Option<String>, ProviderError> {
+        let resp = self
+            .http
+            .get(format!("{}/feeds/videos.xml", self.options.youtube))
+            .query(&[query])
+            .timeout(FEED_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| ProviderError::Internal(feed_reason(&e)))?;
+        match resp.status().as_u16() {
+            200..=299 => {}
+            404 => return Ok(None),
+            429 => return Err(ProviderError::Limited("YouTube feed: HTTP 429".into())),
+            403 => return Err(ProviderError::Blocked("YouTube feed: HTTP 403".into())),
+            code => {
+                return Err(ProviderError::Internal(format!(
+                    "YouTube feed: HTTP {code}"
+                )));
+            }
+        }
+        resp.text()
+            .await
+            .map(Some)
+            .map_err(|e| ProviderError::Internal(feed_reason(&e)))
+    }
+
     /// yt-dlp's JSON for `url`, after `args`.
     async fn dump(
         &self,
@@ -237,6 +265,10 @@ fn avatar(thumbnails: &serde_json::Value) -> Option<String> {
                 .max_by_key(|t| t["width"].as_u64())
         })?;
     pick["url"].as_str().map(str::to_owned)
+}
+
+fn parse_feed(xml: &str) -> Result<Vec<ProviderEpisode>, ProviderError> {
+    atom::parse(xml).map_err(|e| ProviderError::Internal(format!("YouTube feed: {e}")))
 }
 
 /// The MIME type of the extension yt-dlp wrote.
@@ -333,31 +365,29 @@ impl Provider for YtDlp {
         if !urls::is_channel_id(podcast) {
             return Err(ProviderError::BadRequest("not a YouTube channel id".into()));
         }
-        let resp = self
-            .http
-            .get(format!("{}/feeds/videos.xml", self.options.youtube))
-            .query(&[("channel_id", podcast)])
-            .timeout(FEED_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Internal(feed_reason(&e)))?;
-        match resp.status().as_u16() {
-            200..=299 => {}
-            404 => return Err(ProviderError::BadRequest("channel not found".into())),
-            429 => return Err(ProviderError::Limited("YouTube feed: HTTP 429".into())),
-            403 => return Err(ProviderError::Blocked("YouTube feed: HTTP 403".into())),
-            code => {
-                return Err(ProviderError::Internal(format!(
-                    "YouTube feed: HTTP {code}"
-                )));
+        // The channel's uploads playlist is UU + the id after "UC"; UULF holds
+        // its long-form videos and UULV its live streams, both without Shorts.
+        // The channel feed mixes all three, so 15 Shorts can hide every video.
+        let uploads = &podcast[2..];
+        let mut episodes = match self
+            .feed(("playlist_id", &format!("UULF{uploads}")))
+            .await?
+        {
+            Some(xml) => parse_feed(&xml)?,
+            None => match self.feed(("channel_id", podcast)).await? {
+                Some(xml) => parse_feed(&xml)?,
+                None => return Err(ProviderError::BadRequest("channel not found".into())),
+            },
+        };
+        // Past live streams, which many podcasts publish episodes as. A
+        // channel without any answers 404; a failure here keeps the videos.
+        if let Ok(Some(xml)) = self.feed(("playlist_id", &format!("UULV{uploads}"))).await {
+            for live in parse_feed(&xml).unwrap_or_default() {
+                if !episodes.iter().any(|e| e.id == live.id) {
+                    episodes.push(live);
+                }
             }
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| ProviderError::Internal(feed_reason(&e)))?;
-        let mut episodes = atom::parse(&body)
-            .map_err(|e| ProviderError::Internal(format!("YouTube feed: {e}")))?;
         if let Some(since) = since {
             episodes.retain(|e| e.released.is_none_or(|r| r >= since));
         }

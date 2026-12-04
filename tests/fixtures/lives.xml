@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?playlist_id=UULV_x5XG1OV2P6uZZ5FSM9Ttw"/>
+ <id>yt:playlist:UULV_x5XG1OV2P6uZZ5FSM9Ttw</id>
+ <yt:playlistId>UULV_x5XG1OV2P6uZZ5FSM9Ttw</yt:playlistId>
+ <yt:channelId>UC_x5XG1OV2P6uZZ5FSM9Ttw</yt:channelId>
+ <title>Live streams</title>
+ <published>2007-08-23T00:34:43+00:00</published>
+ <entry>
+  <id>yt:video:LIVEsoon001</id>
+  <yt:videoId>LIVEsoon001</yt:videoId>
+  <title>Scheduled stream, not started</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=LIVEsoon001"/>
+  <published>2026-11-26T09:00:00+00:00</published>
+  <media:group>
+   <media:description>Starts later.</media:description>
+   <media:community><media:statistics views="0"/></media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:LIVEpast001</id>
+  <yt:videoId>LIVEpast001</yt:videoId>
+  <title>Episode streamed live</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=LIVEpast001"/>
+  <published>2026-11-24T18:00:00+00:00</published>
+  <media:group>
+   <media:description>Recorded live.</media:description>
+   <media:community><media:statistics views="5120"/></media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:fpQcDQJQLhg</id>
+  <yt:videoId>fpQcDQJQLhg</yt:videoId>
+  <title>Google Antigravity in action: Building an offline wildlife field guide</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=fpQcDQJQLhg"/>
+  <published>2026-11-23T20:00:28+00:00</published>
+  <media:group>
+   <media:community><media:statistics views="148632"/></media:community>
+  </media:group>
+ </entry>
+</feed>

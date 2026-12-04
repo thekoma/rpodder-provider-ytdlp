@@ -281,16 +281,23 @@ async fn resolve_refuses_other_addresses_without_running_yt_dlp() {
 }
 
 #[tokio::test]
-async fn episodes_from_the_atom_feed() {
+async fn episodes_from_the_long_form_and_live_playlists() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/feeds/videos.xml"))
-        .and(query_param("channel_id", CHANNEL))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_string(include_str!("fixtures/channel.xml")),
-        )
-        .mount(&server)
-        .await;
+    let uploads = &CHANNEL[2..];
+    for (playlist, fixture) in [
+        (
+            format!("UULF{uploads}"),
+            include_str!("fixtures/channel.xml"),
+        ),
+        (format!("UULV{uploads}"), include_str!("fixtures/lives.xml")),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/feeds/videos.xml"))
+            .and(query_param("playlist_id", playlist.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(fixture))
+            .mount(&server)
+            .await;
+    }
     let fx = Fixture::new(&server.uri());
 
     let all = fx
@@ -301,8 +308,8 @@ async fn episodes_from_the_atom_feed() {
     let ids: Vec<&str> = all.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["WN5O4vWCa54", "fpQcDQJQLhg"],
-        "newest first, no Shorts"
+        ["WN5O4vWCa54", "LIVEpast001", "fpQcDQJQLhg"],
+        "videos and past lives, newest first, once each; no Shorts, no scheduled stream"
     );
     assert!(all.iter().all(|e| e.media.is_none()));
 
@@ -312,7 +319,31 @@ async fn episodes_from_the_atom_feed() {
         .episodes(&config(None), CHANNEL, Some(since))
         .await
         .unwrap();
-    assert_eq!(recent.len(), 1);
+    assert_eq!(recent.len(), 2);
+}
+
+#[tokio::test]
+async fn episodes_fall_back_to_the_channel_feed() {
+    let fallback = "UCfallbackchannel0000000";
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/feeds/videos.xml"))
+        .and(query_param("channel_id", fallback))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(include_str!("fixtures/channel.xml")),
+        )
+        .mount(&server)
+        .await;
+    let fx = Fixture::new(&server.uri());
+
+    // No long-form playlist (404): the channel feed, Shorts left out.
+    let all = fx
+        .plugin
+        .episodes(&config(None), fallback, None)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = all.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["WN5O4vWCa54", "fpQcDQJQLhg"]);
 
     let err = fx
         .plugin

@@ -1,6 +1,6 @@
-//! A channel's episodes from its YouTube Atom feed
-//! (`/feeds/videos.xml?channel_id=UC…`): the newest 15 uploads, with no
-//! audio URL, since rpodder downloads the audio through `media()`.
+//! Episodes from YouTube's Atom feeds (`/feeds/videos.xml?…`), each the
+//! newest 15 of a playlist or a channel, with no audio URL, since rpodder
+//! downloads the audio through `media()`.
 
 use chrono::{DateTime, Utc};
 use rpodder_provider_sdk::ProviderEpisode;
@@ -14,7 +14,9 @@ const MEDIA: &str = "http://search.yahoo.com/mrss/";
 /// the feed's enclosure.
 pub const MIME: &str = "audio/mp4";
 
-/// The feed's videos, Shorts left out, in feed order.
+/// The feed's videos in feed order, without Shorts and without entries
+/// nobody has watched yet: scheduled streams and premieres, which yt-dlp
+/// cannot download until they air.
 pub fn parse(xml: &str) -> Result<Vec<ProviderEpisode>, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("not XML: {e}"))?;
     let feed = doc.root_element();
@@ -35,7 +37,7 @@ fn episode(entry: roxmltree::Node) -> Option<ProviderEpisode> {
         .find(|n| n.tag_name().name() == "link")
         .and_then(|n| n.attribute("href"))
         .unwrap_or("");
-    if shown_as.contains("/shorts/") {
+    if shown_as.contains("/shorts/") || views(entry) == Some(0) {
         return None;
     }
     let description = entry
@@ -55,6 +57,15 @@ fn episode(entry: roxmltree::Node) -> Option<ProviderEpisode> {
         id,
         ..ProviderEpisode::default()
     })
+}
+
+/// `media:group/media:community/media:statistics/@views`.
+fn views(entry: roxmltree::Node) -> Option<u64> {
+    entry
+        .descendants()
+        .find(|n| n.has_tag_name((MEDIA, "statistics")))
+        .and_then(|n| n.attribute("views"))
+        .and_then(|v| v.parse().ok())
 }
 
 /// The trimmed text of the first child named `name` (in `ns` when given).
@@ -93,6 +104,13 @@ mod tests {
         );
         assert_eq!(first.mimetype.as_deref(), Some("audio/mp4"));
         assert_eq!(first.media, None);
+    }
+
+    #[test]
+    fn unwatched_entries_are_left_out() {
+        let lives = parse(include_str!("../tests/fixtures/lives.xml")).unwrap();
+        let ids: Vec<&str> = lives.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["LIVEpast001", "fpQcDQJQLhg"], "no scheduled stream");
     }
 
     #[test]
