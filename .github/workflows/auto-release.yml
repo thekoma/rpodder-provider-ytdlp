@@ -23,7 +23,7 @@ jobs:
     outputs:
       tag: ${{ steps.next.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # main's tip, not the pushed sha: a run queued behind a release
           # must see its chore(release) commit and tag.
