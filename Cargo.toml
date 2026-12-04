@@ -1,0 +1,29 @@
+[package]
+name = "rpodder-provider-ytdlp"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "YouTube channels as podcasts for rpodder: a provider plugin that downloads the audio with yt-dlp"
+repository = "https://github.com/thekoma/rpodder-provider-ytdlp"
+readme = "README.md"
+keywords = ["rpodder", "podcast", "youtube", "yt-dlp", "plugin"]
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.13", features = ["query"] }
+roxmltree = "0.20"
+rpodder-provider-sdk = { git = "https://github.com/thekoma/rpodder-provider-sdk", tag = "v0.2.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["fs", "io-util", "process", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+wiremock = "0.6"
+
+[[bin]]
+name = "rpodder-provider-ytdlp"
+path = "src/main.rs"

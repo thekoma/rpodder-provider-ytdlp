@@ -1,0 +1,89 @@
+# Builds static (musl) binaries for amd64 and arm64 on native runners and
+# attaches them to the release. The asset names follow the SDK's convention,
+# NAME-{os}-{arch}, which rpodder's installer looks for.
+#
+# Runs on a v* tag pushed by a person, and from auto-release.yml, whose tag
+# (pushed with the workflow token) starts no workflow by itself.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      ASSET: rpodder-provider-ytdlp-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install the musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Check that the binary is static
+        run: |
+          cp "target/$TARGET/release/rpodder-provider-ytdlp" "$ASSET"
+          if readelf -d "$ASSET" | grep -q NEEDED; then
+            echo "$ASSET links shared libraries" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Name the pinned tools in the notes
+        run: |
+          pin() { grep -A2 "depName=$1" src/tools.rs | sed -n 's/.*version: "\(.*\)",/\1/p' | head -1; }
+          {
+            echo "Runs yt-dlp $(pin yt-dlp/yt-dlp) with QuickJS-NG $(pin quickjs-ng/quickjs)."
+            echo "The plugin downloads both from their GitHub releases on first use and checks their sha256."
+          } > notes.md
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          body_path: notes.md
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true

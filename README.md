@@ -1,0 +1,142 @@
+# rpodder-provider-ytdlp
+
+YouTube channels as podcasts for [rpodder](https://github.com/thekoma/rpodder), as a provider plugin. A user pastes a channel's address in rpodder's **Add feed**. The plugin then lists the channel's newest videos as episodes. When someone plays one, it downloads the audio with [yt-dlp](https://github.com/yt-dlp/yt-dlp) into rpodder's episode cache. The podcast is shared like an RSS one: everyone the admin allows can subscribe to it.
+
+The binary `rpodder-provider-ytdlp` serves the contract of [`rpodder-provider-sdk`](https://github.com/thekoma/rpodder-provider-sdk) (contract 1) over stdin and stdout.
+
+## What it needs
+
+- **An rpodder with provider media support**: `media` answered with a file, `resolve` for Add feed, and multi-line secret fields. rpodder 2026.12.0 doesn't have it yet; this section will name the first release that does.
+  - An older rpodder that loads plugins can install this one, but users can't add channels and nothing plays.
+  - It also shows the cookies field as a one-line password input, which can't hold a cookies.txt.
+- **The episode cache on**: `RPODDER_CACHE_BACKEND=disk` or `s3`, and the cache switch on in **Server settings**. rpodder keeps the downloaded audio there and serves it from there.
+- **Linux on x86_64 or aarch64**, where rpodder runs: those are the only builds of yt-dlp and QuickJS-NG the plugin pins.
+- **Free space in the plugin's work dir**: about 38 MB for yt-dlp and QuickJS-NG, kept there, plus about 87 MB for each yt-dlp run in progress. yt-dlp's one-file build unpacks itself there for each run and removes the copy when the run ends.
+
+## Install
+
+1. In rpodder, open **Server settings**, then **Install from GitHub**, and enter `thekoma/rpodder-provider-ytdlp`. rpodder downloads the release binary for its platform.
+2. Enable the plugin and choose who may use it.
+3. Paste a cookies.txt in **Cookies** (see below). Most servers need it.
+4. Users paste a channel's address in **Add feed**:
+   - a handle (`https://www.youtube.com/@name`);
+   - `/channel/UC…`, `/c/name` or `/user/name`;
+   - any video link (`watch?v=`, `youtu.be/`, `shorts/`, `live/`), which adds the video's channel.
+
+On its first `check`, the plugin downloads yt-dlp and QuickJS-NG (about 38 MB) from their GitHub releases.
+
+## Settings
+
+| Key | Kind | Required | Label |
+|---|---|---|---|
+| `cookies` | secret, multi-line | no | Cookies (cookies.txt) |
+
+### Cookies
+
+YouTube asks most servers, and nearly every datacenter address, to sign in ("confirm you're not a bot"). yt-dlp then needs a browser's YouTube cookies.
+
+1. Use a separate Google account, not your own: YouTube may flag an account that downloads.
+2. Sign in to YouTube in a private window, then export its cookies in Netscape format (the `cookies.txt` format) with an extension such as *Get cookies.txt LOCALLY*.
+3. Close the private window without signing out. Signing out invalidates the cookies.
+4. Paste the whole file in **Cookies** and save.
+
+How the plugin handles them:
+
+- `check` refuses text that isn't a cookies.txt and names the first bad line by number only.
+- For each yt-dlp run, the plugin writes the cookies to a file only the plugin's user can read (mode 0600), named for that run, and removes it when the run ends. Copies left by a killed run are removed after a day.
+- The cookies never appear on a command line, in an error or in a log line.
+- When YouTube still asks to sign in, the plugin answers `auth`, and rpodder stops the plugin until the admin saves new cookies.
+- yt-dlp refreshes the cookies during a run, and the refreshed copy is lost when the run ends. So the pasted cookies age at YouTube's pace, and you export them again when YouTube refuses them.
+
+## How it works
+
+- **`episodes`**: reads the channel's Atom feed, `https://www.youtube.com/feeds/videos.xml?channel_id=UC…`, without yt-dlp. The feed has the newest 15 uploads; Shorts are skipped. Each episode links to its `watch?v=` page, is typed `audio/mp4`, and has no audio URL, so rpodder asks for `media` when someone plays it.
+- **`resolve`**: turns a pasted address into its channel. It runs `yt-dlp -J --flat-playlist --playlist-end 1` on the channel's videos page, preceded by one `-J` on the video for a video link. The podcast gets the channel's name, description and avatar.
+- **`media`**: runs yt-dlp for one video and writes the audio straight to the file rpodder names.
+  - It picks the best m4a audio (`bestaudio[ext=m4a]`, then any AAC, then any audio).
+  - It passes rpodder's limits as `--limit-rate` and `--max-filesize`.
+  - It checks the file's size and type afterwards.
+  - YouTube serves this audio as DASH m4a, which browsers and podcast apps play.
+- **`podcasts`**: empty. Every podcast comes from Add feed.
+
+The plugin calls yt-dlp with these options:
+
+- `--ignore-config --no-update`;
+- its cache in the work dir;
+- `--no-js-runtimes --js-runtimes quickjs:<path>`, the JavaScript runtime YouTube's pages need;
+- `--` before every address, so a pasted value can never become an option.
+
+### The pinned tools
+
+| Tool | Version | Asset (x86_64 / aarch64) |
+|---|---|---|
+| yt-dlp | 2026.11.23 | `yt-dlp_linux` / `yt-dlp_linux_aarch64` |
+| QuickJS-NG | v0.18.0 | `qjs-linux-x86_64` / `qjs-linux-aarch64` |
+
+`src/tools.rs` pins each asset's version and sha256. The plugin installs each tool on first use:
+
+1. It downloads the asset into `bin/` in its work dir.
+2. It checks the sha256 and the size (at most 256 MB).
+3. It renames the file into place under a versioned name, so a crashed download never leaves a usable file.
+4. It removes older versions.
+
+Only `check`, in rpodder's long-lived plugin process, runs `yt-dlp --version`, once, and logs `ytdlp: yt-dlp <version> runs`.
+
+### Errors
+
+| What happens | The plugin returns |
+|---|---|
+| YouTube asks to sign in ("not a bot"), or yt-dlp can't load the cookies | `auth`, which stops the plugin until new cookies are saved |
+| The pasted cookies aren't a cookies.txt (`check`) | `auth`, naming the line number |
+| Age-restricted, members-only, private, upcoming or removed video; no audio format | `bad_request` |
+| The file would exceed rpodder's limit | `bad_request`: "too large" |
+| An address that isn't a YouTube channel or video | `bad_request` |
+| The channel's feed answers 404 | `bad_request`: "channel not found" |
+| HTTP 429 | `limited` |
+| HTTP 403 | `blocked` |
+| Anything else | `internal`: "yt-dlp failed" |
+
+For an `internal` failure, the plugin logs yt-dlp's first `ERROR` line to stderr, with every URL replaced, so signed media addresses never reach the log. yt-dlp's raw output never leaves the plugin.
+
+## What it sends where
+
+- To `www.youtube.com`: the Atom feeds, and the pages yt-dlp reads for `resolve` and `media`. yt-dlp then downloads the audio from YouTube's media servers.
+- To `github.com`: the yt-dlp and QuickJS-NG downloads, on first use and after an update.
+- The feed requests carry the User-Agent `rpodder-provider-ytdlp/<version> (+https://github.com/thekoma/rpodder-provider-ytdlp)`. yt-dlp sends its own.
+
+## YouTube's terms
+
+YouTube's Terms of Service don't allow downloading videos without YouTube's permission. Whether running this plugin is acceptable for a given instance and its channels is between the admin and YouTube. The plugin is meant for channels its users may listen to.
+
+## Versions and releases
+
+Plain semver, from the commit messages (Conventional Commits). After each push to `main`, the `auto-release` workflow tags the next version: a `feat` makes a minor release, a `fix` a patch release.
+
+Renovate watches the pinned tools:
+
+- A yt-dlp release opens a `fix(deps)` pull request at once. YouTube breaks old yt-dlp versions quickly, so there's no waiting period. The pull request merges itself when CI passes, and the merge makes a patch release.
+- A QuickJS-NG release opens a `fix(deps)` pull request that waits for review.
+
+Each release's notes name the yt-dlp and QuickJS-NG versions it runs.
+
+## Build and test
+
+With a stable Rust toolchain:
+
+```sh
+cargo test --locked
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --release --locked
+```
+
+Without one, Docker's official image runs them, for example `docker run --rm -v "$PWD":/src -w /src rust:bookworm cargo test --locked`. On each release tag, the release workflow builds static (musl) binaries for amd64 and arm64 and attaches them to the GitHub release.
+
+The tests reach neither YouTube nor GitHub:
+
+- a shell script stands in for yt-dlp and records the arguments it gets and the cookies file's mode;
+- a local [wiremock](https://crates.io/crates/wiremock) server serves the feed and the tool downloads.
+
+## License
+
+AGPL-3.0-or-later, like rpodder. See `LICENSE`. yt-dlp (Unlicense) and QuickJS-NG (MIT) aren't part of this repository: the plugin downloads them from their own releases.

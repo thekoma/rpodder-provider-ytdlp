@@ -1,0 +1,75 @@
+# After a push to main, releases what the Conventional Commits since the last
+# v* tag call for: `feat` or a breaking change → minor (0.x), `fix` → patch,
+# anything else → nothing. So a Renovate yt-dlp bump (fix(deps)) becomes a
+# patch release by itself. The first release, v0.1.0, is tagged by hand.
+name: auto-release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main's tip, not the pushed sha: a run queued behind a release
+          # must see its chore(release) commit and tag.
+          ref: main
+          fetch-depth: 0
+      - name: Work out the next version
+        id: next
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null) || {
+            echo "No v* tag yet: the first release is tagged by hand."; exit 0; }
+          subjects=$(git log "$last..HEAD" --format=%s)
+          bodies=$(git log "$last..HEAD" --format=%b)
+          bump=""
+          if echo "$subjects" | grep -qE '^[a-z]+(\([^)]*\))?!:' || echo "$bodies" | grep -q '^BREAKING CHANGE'; then
+            bump="minor"
+          elif echo "$subjects" | grep -qE '^feat(\([^)]*\))?:'; then
+            bump="minor"
+          elif echo "$subjects" | grep -qE '^fix(\([^)]*\))?:'; then
+            bump="patch"
+          fi
+          [ -n "$bump" ] || { echo "Nothing to release since $last."; exit 0; }
+          IFS=. read -r major minor patch <<< "${last#v}"
+          if [ "$bump" = minor ]; then minor=$((minor + 1)); patch=0; else patch=$((patch + 1)); fi
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "tag=v$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.next.outputs.tag
+      - name: Commit the version and tag it
+        if: steps.next.outputs.tag
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          cargo update --workspace
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(release): $TAG"
+          git tag -a "$TAG" -m "rpodder-provider-ytdlp ${TAG#v}"
+          git push --atomic origin HEAD:main "$TAG"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

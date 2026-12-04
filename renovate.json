@@ -1,0 +1,34 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "semanticCommits": "enabled",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The yt-dlp and QuickJS-NG builds pinned in src/tools.rs: the release tag and the asset's sha256",
+      "managerFilePatterns": ["/^src/tools\\.rs$/"],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[^\\n]*\\n\\s*version: \"(?<currentValue>[^\"]+)\",\\n\\s*file: \"[^\"]+\",\\n\\s*sha256: \"(?<currentDigest>[0-9a-f]{64})\""
+      ],
+      "versioningTemplate": "loose"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "A yt-dlp release goes in at once (YouTube breaks old ones), merges itself when CI passes, and makes a patch release",
+      "matchDepNames": ["yt-dlp/yt-dlp"],
+      "groupName": "yt-dlp",
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    },
+    {
+      "description": "A QuickJS-NG release waits for review, and also makes a patch release",
+      "matchDepNames": ["quickjs-ng/quickjs"],
+      "groupName": "QuickJS-NG",
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    }
+  ]
+}
