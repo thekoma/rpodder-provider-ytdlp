@@ -51,16 +51,20 @@ How the plugin handles them:
 
 ### Getting the cookies
 
-The same steps in every browser, from yt-dlp's wiki: open a private window, sign in to YouTube with the separate account, open `https://www.youtube.com/robots.txt` in the same tab (so no YouTube page keeps refreshing the cookies), export the youtube.com cookies, then close the window without signing out.
+The same steps in every browser, from yt-dlp's wiki: open a private window, sign in to YouTube there with the separate account, open `https://www.youtube.com/robots.txt` in the same tab, export the youtube.com cookies, then close the window without signing out.
 
-The extension below is *Get cookies.txt LOCALLY*: open source, and it never sends the cookies anywhere. Avoid the older *Get cookies.txt*, which was reported as malware.
+Why a private window: the cookies you export are signed in all the same, since you sign in inside it. But a normal window with YouTube open keeps replacing its cookies, and the exported copy stops working soon after. A private window closed right after the export leaves them valid much longer, and the robots.txt page keeps YouTube from replacing them while you export.
+
+The extension below is *Get cookies.txt LOCALLY*: open source, and "locally" means it saves the file on your computer and sends it nowhere. Avoid the older *Get cookies.txt*, which was reported as malware.
+
+Export only youtube.com: on the robots.txt tab, use **Export** (it saves `www.youtube.com_cookies.txt`) or **Copy**. **Export All Cookies** takes every site you are signed in to: more than YouTube needs, and too large for the field (at most 65,536 characters).
 
 <details><summary>Chrome</summary>
 
 1. Install *Get cookies.txt LOCALLY* from the Chrome Web Store.
 2. In `chrome://extensions`, open its **Details** and turn on **Allow in Incognito**.
 3. Open an incognito window (⌘⇧N / Ctrl+Shift+N), sign in to YouTube, go to `https://www.youtube.com/robots.txt`.
-4. Click the extension, keep the Netscape format, and export or copy the cookies. Close the window.
+4. Click the extension, keep the Netscape format, and press **Export** or **Copy**, not **Export All Cookies**. Close the window.
 
 Edge and Brave install Chrome Web Store extensions too. In Edge the page is `edge://extensions` and the switch **Allow in InPrivate**, for an InPrivate window; in Brave the page is `brave://extensions` and the switch **Allow in Private**, for a private window.
 </details>
@@ -70,7 +74,7 @@ Edge and Brave install Chrome Web Store extensions too. In Edge the page is `edg
 1. Install *Get cookies.txt LOCALLY* from addons.mozilla.org.
 2. In `about:addons`, open the extension and set **Run in Private Windows** to **Allow**.
 3. Open a private window (⌘⇧P / Ctrl+Shift+P), sign in to YouTube, go to `https://www.youtube.com/robots.txt`.
-4. Click the extension, keep the Netscape format, and export or copy the cookies. Close the window.
+4. Click the extension, keep the Netscape format, and press **Export** or **Copy**, not **Export All Cookies**. Close the window.
 </details>
 
 <details><summary>Safari</summary>
