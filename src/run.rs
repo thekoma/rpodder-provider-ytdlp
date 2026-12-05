@@ -5,8 +5,11 @@
 //! signed media URLs. Errors carry fixed texts; for an unexpected failure the
 //! plugin logs yt-dlp's first ERROR line on stderr, with every URL replaced.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rpodder_provider_sdk::ProviderError;
 
@@ -28,6 +31,53 @@ impl Ran {
     }
 }
 
+/// A run's own TMPDIR, where the one-file build unpacks its 87 MB; removed
+/// when the run ends or its future is dropped (a timeout's SIGKILL leaves the
+/// unpacked copy behind otherwise). The `.tmp` suffix lets `tools::sweep`
+/// remove one left by a crash of the plugin itself, or one a removal could
+/// not finish (a killed child still writing). The removal is synchronous:
+/// one tree per yt-dlp run, well under a second on an SD card.
+struct RunTmp(PathBuf);
+
+/// Numbers the runs of this process, so overlapping runs (a media download
+/// during a sync) never share a directory.
+static RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// When this process made its first run. With the pid it tells processes
+/// apart, also two containers on one volume that both run as pid 1, or a
+/// restart that gets its old pid back.
+static START: OnceLock<u128> = OnceLock::new();
+
+fn run_name(pid: u32, start: u128, run: u64) -> String {
+    format!(".run-{pid}-{start}-{run}.tmp")
+}
+
+impl RunTmp {
+    fn make(work: &Path) -> Result<Self, ProviderError> {
+        let start = *START.get_or_init(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        });
+        let run = RUNS.fetch_add(1, Ordering::Relaxed);
+        Self::create(work.join(run_name(std::process::id(), start, run)))
+    }
+
+    /// Never shares: a directory already there is an error, left alone.
+    fn create(dir: PathBuf) -> Result<Self, ProviderError> {
+        std::fs::create_dir(&dir).map_err(|e| {
+            ProviderError::Internal(format!("cannot make a temporary directory: {}", e.kind()))
+        })?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for RunTmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Runs yt-dlp with `args` after the common ones, in `work`.
 pub async fn yt_dlp(
     tools: &ToolPaths,
@@ -41,16 +91,18 @@ pub async fn yt_dlp(
         })?),
         None => None,
     };
+    let tmp = RunTmp::make(work)?;
     let mut cmd = tokio::process::Command::new(&tools.yt_dlp);
-    cmd.args([
-        "--ignore-config",
-        "--no-update",
-        "--no-progress",
-        "--cache-dir",
-    ])
-    .arg(work.join("yt-dlp-cache"))
-    .args(["--no-js-runtimes", "--js-runtimes"])
-    .arg(format!("quickjs:{}", tools.qjs.display()));
+    cmd.env("TMPDIR", &tmp.0)
+        .args([
+            "--ignore-config",
+            "--no-update",
+            "--no-progress",
+            "--cache-dir",
+        ])
+        .arg(work.join("yt-dlp-cache"))
+        .args(["--no-js-runtimes", "--js-runtimes"])
+        .arg(format!("quickjs:{}", tools.qjs.display()));
     if let Some(file) = &cookie_file {
         cmd.arg("--cookies").arg(file.path());
     }
@@ -65,6 +117,7 @@ pub async fn yt_dlp(
         .await
         .map_err(|e| ProviderError::Internal(format!("cannot run yt-dlp: {}", e.kind())))?;
     drop(cookie_file);
+    drop(tmp);
     Ok(Ran {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -177,6 +230,45 @@ fn first_error(output: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_run_has_its_own_directory_and_cleans_it() {
+        let work = tempfile::tempdir().unwrap();
+        let first = RunTmp::make(work.path()).unwrap();
+        let second = RunTmp::make(work.path()).unwrap();
+        assert_ne!(first.0, second.0);
+        std::fs::create_dir(first.0.join("_MEI1")).unwrap();
+        std::fs::write(first.0.join("_MEI1/x"), "x").unwrap();
+        let gone = first.0.clone();
+        drop(first);
+        assert!(!gone.exists(), "the tree goes with the guard");
+        assert!(second.0.exists(), "another run keeps its own");
+    }
+
+    #[test]
+    fn processes_never_pick_the_same_name() {
+        assert_ne!(
+            run_name(1, 10, 0),
+            run_name(1, 11, 0),
+            "same pid, other start"
+        );
+        assert_ne!(run_name(1, 10, 0), run_name(2, 10, 0));
+        assert_ne!(run_name(1, 10, 0), run_name(1, 10, 1));
+        assert!(run_name(1, 10, 0).ends_with(".tmp"), "sweep matches it");
+    }
+
+    #[test]
+    fn a_taken_directory_is_an_error_and_left_alone() {
+        let work = tempfile::tempdir().unwrap();
+        let taken = work.path().join(run_name(1, 10, 0));
+        std::fs::create_dir_all(taken.join("_MEI1")).unwrap();
+        let err = RunTmp::create(taken.clone()).err().unwrap();
+        assert!(
+            matches!(err, ProviderError::Internal(ref t) if t.contains("already exists")),
+            "{err:?}"
+        );
+        assert!(taken.join("_MEI1").exists(), "another run keeps its files");
+    }
 
     fn kind(output: &str) -> String {
         format!("{:?}", classify(output, true))

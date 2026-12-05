@@ -18,10 +18,12 @@ pub enum Target {
     Page(String),
     /// A video (`watch?v=`, `youtu.be/`, `shorts/`, `live/`): its channel.
     Video(String),
+    /// `/playlist?list=PL…`: one show of a channel, as its own podcast.
+    Playlist(String),
 }
 
-/// The target of a pasted address, or None when it is not a channel or a
-/// video on a host in [`SOURCES`]. A missing scheme means https.
+/// The target of a pasted address, or None when it is not a channel, a
+/// playlist or a video on a host in [`SOURCES`]. A missing scheme means https.
 pub fn parse(input: &str) -> Option<Target> {
     let input = input.trim();
     let with_scheme = if input.contains("://") {
@@ -52,6 +54,12 @@ pub fn parse(input: &str) -> Option<Target> {
             .map(|(_, v)| v.into_owned())
             .filter(|id| is_video_id(id))
             .map(Target::Video),
+        ["playlist"] => url
+            .query_pairs()
+            .find(|(k, _)| k == "list")
+            .map(|(_, v)| v.trim().to_owned())
+            .filter(|id| is_playlist_id(id))
+            .map(Target::Playlist),
         ["shorts" | "live" | "embed", id, ..] if is_video_id(id) => Some(video(id)),
         ["channel", id, ..] if is_channel_id(id) => Some(Target::Channel((*id).to_owned())),
         [handle, ..] if handle.len() > 1 && handle.starts_with('@') => {
@@ -69,6 +77,13 @@ fn video(id: &str) -> Target {
 /// `UC` and 22 characters of `[A-Za-z0-9_-]`.
 pub fn is_channel_id(s: &str) -> bool {
     s.len() == 24 && s.starts_with("UC") && s.bytes().all(id_byte)
+}
+
+/// A user playlist: `PL` and 16 to 62 more characters of `[A-Za-z0-9_-]`.
+/// Mixes (`RD…`), uploads (`UU…`), albums (`OLAK5uy_…`), `WL` and `LL` are
+/// not one.
+pub fn is_playlist_id(s: &str) -> bool {
+    (18..=64).contains(&s.len()) && s.starts_with("PL") && s.bytes().all(id_byte)
 }
 
 /// 11 characters of `[A-Za-z0-9_-]`.
@@ -155,6 +170,60 @@ mod tests {
         ] {
             assert_eq!(parse(input), None, "{input}");
         }
+    }
+
+    const PL18: &str = "PL0123456789abcdef";
+    const PL34: &str = "PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4";
+
+    #[test]
+    fn playlists() {
+        for host in ["www.youtube.com", "m.youtube.com", "youtube.com"] {
+            for id in [PL18, PL34] {
+                let input = format!("https://{host}/playlist?list={id}");
+                assert_eq!(parse(&input), Some(Target::Playlist(id.into())), "{input}");
+            }
+        }
+        assert_eq!(
+            parse(&format!("youtube.com/playlist?si=x&list={PL34}&index=2")),
+            Some(Target::Playlist(PL34.into()))
+        );
+        assert_eq!(
+            parse(&format!(
+                "https://www.youtube.com/playlist?list=%20{PL34}%20"
+            )),
+            Some(Target::Playlist(PL34.into()))
+        );
+        assert_eq!(
+            parse(&format!(
+                "https://www.youtube.com/watch?v=jNQXAC9IVRw&list={PL34}"
+            )),
+            Some(Target::Video("jNQXAC9IVRw".into()))
+        );
+        for list in [
+            "RDjNQXAC9IVRw",
+            "WL",
+            "LL",
+            "OLAK5uy_kZbJ5bZx6zqV8wL8b9kZ0nY1xX2wQ3e",
+            "UULF_x5XG1OV2P6uZZ5FSM9Ttw",
+            "PL123",
+            "PL0123456789abcde",
+        ] {
+            let input = format!("https://www.youtube.com/playlist?list={list}");
+            assert_eq!(parse(&input), None, "{input}");
+        }
+        assert_eq!(
+            parse(&format!(
+                "https://www.youtube.com/playlist/extra?list={PL34}"
+            )),
+            None
+        );
+        assert_eq!(
+            parse(&format!("https://youtu.be/playlist?list={PL34}")),
+            None
+        );
+        assert!(is_playlist_id(PL34));
+        assert!(!is_playlist_id(&format!("PL{}", "a".repeat(63))));
+        assert!(!is_playlist_id("PL0123456789abcde/"));
     }
 
     #[test]

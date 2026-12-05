@@ -1,9 +1,12 @@
-//! YouTube channels as podcasts for rpodder.
+//! YouTube channels and playlists as podcasts for rpodder.
 //!
 //! - `resolve`: a channel, handle or video address a user pastes becomes the
-//!   channel's podcast (yt-dlp reads the channel page).
-//! - `episodes`: the channel's newest uploads, from its Atom feed, without an
-//!   audio URL (`describe.media`).
+//!   channel's podcast (yt-dlp reads the channel page); a public playlist
+//!   address becomes the playlist's podcast.
+//! - `episodes`: the newest uploads, from the Atom feeds, without an audio
+//!   URL (`describe.media`), with their length from a flat yt-dlp listing
+//!   ([`lengths`](crate::lengths)); videos shorter than the `min_duration`
+//!   setting are left out.
 //! - `media`: yt-dlp downloads one episode's audio to rpodder's `dest`.
 //! - `podcasts` is empty: every podcast comes from `resolve`.
 //!
@@ -12,12 +15,15 @@
 
 mod atom;
 mod cookies;
+mod lengths;
 mod run;
 mod tools;
 mod urls;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -27,6 +33,9 @@ use rpodder_provider_sdk::{
 };
 use tokio::sync::OnceCell;
 
+use lengths::{Backoff, LISTING_TIMEOUT, Lengths};
+
+pub use lengths::UNKNOWN_RETRY;
 pub use tools::{ToolPaths, YT_DLP_VERSION};
 pub use urls::SOURCES;
 
@@ -43,6 +52,15 @@ const FEED_TIMEOUT: Duration = Duration::from_secs(20);
 const AUDIO_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio";
 /// Websites in the data rpodder stores.
 const SITE: &str = "https://www.youtube.com";
+/// `min_duration` when it is missing or not a number.
+const DEFAULT_MIN_DURATION: u32 = 300;
+/// The largest `min_duration` honoured: a day.
+const MAX_MIN_DURATION: u32 = 86_400;
+/// How long an episode held back for an unknown length passes the `since`
+/// filter; after that it waits for a full read.
+const HELD_MAX: Duration = Duration::from_secs(48 * 3600);
+/// The default of `Options.listing_backoff`.
+const LISTING_BACKOFF: Duration = Duration::from_secs(15 * 60);
 
 /// Where the plugin reaches things. The defaults are the real services;
 /// tests point them elsewhere.
@@ -57,6 +75,12 @@ pub struct Options {
     pub github: String,
     /// Use these programs instead of the pinned downloads.
     pub tools: Option<ToolPaths>,
+    /// After a failed length listing, no listing before this has passed.
+    pub listing_backoff: Duration,
+    /// The longest a length listing may take.
+    pub listing_timeout: Duration,
+    /// How long a video with no length waits before it is asked again.
+    pub unknown_retry: Duration,
 }
 
 impl Default for Options {
@@ -66,6 +90,9 @@ impl Default for Options {
             youtube: SITE.to_owned(),
             github: "https://github.com".to_owned(),
             tools: None,
+            listing_backoff: LISTING_BACKOFF,
+            listing_timeout: LISTING_TIMEOUT,
+            unknown_retry: UNKNOWN_RETRY,
         }
     }
 }
@@ -76,6 +103,23 @@ pub struct YtDlp {
     tools: OnceCell<ToolPaths>,
     /// Set once yt-dlp has run here, so `check` starts it once per process.
     probed: OnceCell<()>,
+    /// Lengths listed so far.
+    lengths: Mutex<Lengths>,
+    /// Episodes held back for an unknown length, by video id, with when they
+    /// were first held: they pass the `since` filter until their length
+    /// comes, so they need not wait for the next full read.
+    held: Mutex<HashMap<String, Instant>>,
+    /// Set after a failed listing.
+    listing_backoff: Mutex<Option<Backoff>>,
+}
+
+/// The episodes of the Atom feeds, and the list each one came from.
+type Entries = (Vec<ProviderEpisode>, HashMap<String, String>);
+
+/// The state's locks are never held across an await, and a panic while
+/// holding one leaves plain data behind.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Default for YtDlp {
@@ -99,6 +143,9 @@ impl YtDlp {
             http,
             tools: OnceCell::new(),
             probed: OnceCell::new(),
+            lengths: Mutex::new(Lengths::default()),
+            held: Mutex::new(HashMap::new()),
+            listing_backoff: Mutex::new(None),
         }
     }
 
@@ -216,6 +263,132 @@ impl YtDlp {
             .map(str::to_owned)
             .ok_or_else(|| ProviderError::BadRequest("the video has no channel".into()))
     }
+
+    /// A channel's episodes. The channel's uploads playlist is UU + the id
+    /// after "UC"; UULF holds its long-form videos and UULV its live streams,
+    /// both without Shorts. The channel feed mixes all three, so 15 Shorts
+    /// can hide every video.
+    async fn channel_entries(&self, channel: &str) -> Result<Entries, ProviderError> {
+        let uploads = &channel[2..];
+        let long_form = format!("UULF{uploads}");
+        let (mut episodes, list) = match self.feed(("playlist_id", &long_form)).await? {
+            Some(xml) => (parse_feed(&xml)?, long_form),
+            None => match self.feed(("channel_id", channel)).await? {
+                Some(xml) => (parse_feed(&xml)?, format!("UU{uploads}")),
+                None => return Err(ProviderError::BadRequest("channel not found".into())),
+            },
+        };
+        let mut origin: HashMap<String, String> = episodes
+            .iter()
+            .map(|e| (e.id.clone(), list.clone()))
+            .collect();
+        // Past live streams, which many podcasts publish episodes as. A
+        // channel without any answers 404; a failure here keeps the videos.
+        let lives = format!("UULV{uploads}");
+        if let Ok(Some(xml)) = self.feed(("playlist_id", &lives)).await {
+            for live in parse_feed(&xml).unwrap_or_default() {
+                if !origin.contains_key(&live.id) {
+                    origin.insert(live.id.clone(), lives.clone());
+                    episodes.push(live);
+                }
+            }
+        }
+        Ok((episodes, origin))
+    }
+
+    async fn playlist_entries(&self, playlist: &str) -> Result<Entries, ProviderError> {
+        let Some(xml) = self.feed(("playlist_id", playlist)).await? else {
+            return Err(ProviderError::BadRequest("playlist not found".into()));
+        };
+        let episodes = parse_feed(&xml)?;
+        let origin = episodes
+            .iter()
+            .map(|e| (e.id.clone(), playlist.to_owned()))
+            .collect();
+        Ok((episodes, origin))
+    }
+
+    /// Lists the lengths of `ask`, unless a recent listing failed. The
+    /// failure, when there is one.
+    async fn list_lengths(
+        &self,
+        config: &Config,
+        ask: &[(String, String)],
+        now: Instant,
+    ) -> Option<ProviderError> {
+        let waiting = lock(&self.listing_backoff)
+            .as_ref()
+            .filter(|b| b.active(now))
+            .map(Backoff::error);
+        if waiting.is_some() {
+            return waiting;
+        }
+        let listed = match self.work_dir() {
+            Ok(work) => {
+                lengths::listed(
+                    self.tools().await,
+                    &work,
+                    cookies_of(config),
+                    &self.options.youtube,
+                    self.options.listing_timeout,
+                    ask,
+                )
+                .await
+            }
+            Err(e) => lengths::Listed {
+                error: Some(e),
+                ..lengths::Listed::default()
+            },
+        };
+        lock(&self.lengths).store(ask, &listed, now);
+        let Some(error) = &listed.error else {
+            *lock(&self.listing_backoff) = None;
+            return None;
+        };
+        let backoff = Backoff::new(error, now + self.options.listing_backoff);
+        let rebuilt = backoff.error();
+        *lock(&self.listing_backoff) = Some(backoff);
+        Some(rebuilt)
+    }
+
+    /// A public playlist as a podcast. `dump` runs with the admin's cookies,
+    /// which can read that account's private and unlisted playlists, and the
+    /// podcast rpodder stores is visible to every user of the plugin; so the
+    /// playlist must say it is public, and its feed must answer without
+    /// cookies.
+    async fn resolve_playlist(
+        &self,
+        config: &Config,
+        id: &str,
+    ) -> Result<ProviderPodcast, ProviderError> {
+        let not_public = || ProviderError::BadRequest("not a public YouTube playlist".into());
+        let url = format!("{}/playlist?list={id}", self.options.youtube);
+        let args = ["--flat-playlist", "--playlist-end", "1"];
+        let json = match self.dump(config, &args, &url, id).await {
+            Ok(json) => json,
+            Err(ProviderError::BadRequest(_)) => return Err(not_public()),
+            Err(e) => return Err(e),
+        };
+        if json["availability"] != "public" {
+            return Err(not_public());
+        }
+        if self.feed(("playlist_id", id)).await?.is_none() {
+            return Err(not_public());
+        }
+        playlist_podcast(&json)
+            .ok_or_else(|| ProviderError::BadRequest("not a YouTube playlist".into()))
+    }
+}
+
+/// The minimum length in whole seconds: the setting floored and clamped to
+/// 0..=86 400; 300 when missing or not a finite number (rpodder replaces
+/// invalid values with the default before they reach the plugin).
+fn min_duration(config: &Config) -> u32 {
+    match config.f64("min_duration") {
+        // `as` from a clamped, floored f64 is exact.
+        Some(v) if v.is_finite() => v.floor().clamp(0.0, f64::from(MAX_MIN_DURATION)) as u32,
+        _ => DEFAULT_MIN_DURATION,
+    }
 }
 
 /// The pasted cookies, None when the field is empty.
@@ -245,6 +418,31 @@ fn channel_podcast(json: &serde_json::Value) -> Option<ProviderPodcast> {
         description: json["description"].as_str().unwrap_or_default().to_owned(),
         image: avatar(&json["thumbnails"]),
         link: Some(format!("{SITE}/channel/{id}")),
+        language: None,
+    })
+}
+
+/// The podcast of a playlist, from yt-dlp's flat JSON for it.
+fn playlist_podcast(json: &serde_json::Value) -> Option<ProviderPodcast> {
+    let id = json["id"].as_str().filter(|id| urls::is_playlist_id(id))?;
+    let title = json["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())?
+        .to_owned();
+    let author = ["channel", "uploader"]
+        .iter()
+        .filter_map(|key| json[*key].as_str())
+        .map(str::trim)
+        .find(|t| !t.is_empty())
+        .map(str::to_owned);
+    Some(ProviderPodcast {
+        id: id.to_owned(),
+        title,
+        author,
+        description: json["description"].as_str().unwrap_or_default().to_owned(),
+        image: avatar(&json["thumbnails"]),
+        link: Some(format!("{SITE}/playlist?list={id}")),
         language: None,
     })
 }
@@ -322,20 +520,37 @@ impl Provider for YtDlp {
             id: ID.to_owned(),
             name: "YouTube".to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            config_version: 1,
-            config: vec![ConfigField {
-                key: "cookies".to_owned(),
-                label: "Cookies (cookies.txt)".to_owned(),
-                kind: FieldKind::Secret,
-                multiline: true,
-                help: Some(
-                    "A cookies.txt in Netscape format, exported from a browser signed in to \
-                     YouTube (a separate account is best). YouTube asks most servers to sign \
-                     in; without cookies downloads fail."
-                        .to_owned(),
-                ),
-                ..ConfigField::default()
-            }],
+            config_version: 2,
+            config: vec![
+                ConfigField {
+                    key: "cookies".to_owned(),
+                    label: "Cookies (cookies.txt)".to_owned(),
+                    kind: FieldKind::Secret,
+                    multiline: true,
+                    help: Some(
+                        "A cookies.txt in Netscape format, exported from a private window \
+                         signed in to a separate YouTube account. YouTube asks most servers to \
+                         sign in; without cookies downloads fail. How to export them: \
+                         https://github.com/thekoma/rpodder-provider-ytdlp#getting-the-cookies"
+                            .to_owned(),
+                    ),
+                    ..ConfigField::default()
+                },
+                ConfigField {
+                    key: "min_duration".to_owned(),
+                    label: "Minimum length (seconds)".to_owned(),
+                    kind: FieldKind::Number,
+                    default: Some(serde_json::json!(DEFAULT_MIN_DURATION)),
+                    help: Some(
+                        "Videos shorter than this are left out of every YouTube podcast, \
+                         playlists included: clips, trailers, promos. 0 keeps every video. \
+                         Above 0, a video whose length YouTube does not give yet (a stream \
+                         still live) waits until it does. Values above 86400 count as 86400."
+                            .to_owned(),
+                    ),
+                    ..ConfigField::default()
+                },
+            ],
             media: true,
             sources: SOURCES.iter().map(|s| (*s).to_owned()).collect(),
             ..Describe::default()
@@ -358,38 +573,64 @@ impl Provider for YtDlp {
 
     async fn episodes(
         &self,
-        _config: &Config,
+        config: &Config,
         podcast: &str,
         since: Option<DateTime<Utc>>,
     ) -> Result<Vec<ProviderEpisode>, ProviderError> {
-        if !urls::is_channel_id(podcast) {
-            return Err(ProviderError::BadRequest("not a YouTube channel id".into()));
-        }
-        // The channel's uploads playlist is UU + the id after "UC"; UULF holds
-        // its long-form videos and UULV its live streams, both without Shorts.
-        // The channel feed mixes all three, so 15 Shorts can hide every video.
-        let uploads = &podcast[2..];
-        let mut episodes = match self
-            .feed(("playlist_id", &format!("UULF{uploads}")))
-            .await?
-        {
-            Some(xml) => parse_feed(&xml)?,
-            None => match self.feed(("channel_id", podcast)).await? {
-                Some(xml) => parse_feed(&xml)?,
-                None => return Err(ProviderError::BadRequest("channel not found".into())),
-            },
+        let (mut episodes, origin) = if urls::is_channel_id(podcast) {
+            self.channel_entries(podcast).await?
+        } else if urls::is_playlist_id(podcast) {
+            self.playlist_entries(podcast).await?
+        } else {
+            return Err(ProviderError::BadRequest(
+                "not a YouTube channel or playlist id".into(),
+            ));
         };
-        // Past live streams, which many podcasts publish episodes as. A
-        // channel without any answers 404; a failure here keeps the videos.
-        if let Ok(Some(xml)) = self.feed(("playlist_id", &format!("UULV{uploads}"))).await {
-            for live in parse_feed(&xml).unwrap_or_default() {
-                if !episodes.iter().any(|e| e.id == live.id) {
-                    episodes.push(live);
-                }
+        let min = min_duration(config);
+        let now = Instant::now();
+        {
+            let mut held = lock(&self.held);
+            if min == 0 {
+                held.clear();
+            } else {
+                held.retain(|_, at| now.saturating_duration_since(*at) < HELD_MAX);
+            }
+            if let Some(since) = since {
+                episodes
+                    .retain(|e| e.released.is_none_or(|r| r >= since) || held.contains_key(&e.id));
             }
         }
-        if let Some(since) = since {
-            episodes.retain(|e| e.released.is_none_or(|r| r >= since));
+        let pairs: Vec<(String, String)> = episodes
+            .iter()
+            .filter_map(|e| origin.get(&e.id).map(|list| (e.id.clone(), list.clone())))
+            .collect();
+        let ask = lock(&self.lengths).missing(&pairs, now, self.options.unknown_retry);
+        if !ask.is_empty()
+            && let Some(failure) = self.list_lengths(config, &ask, now).await
+            && min > 0
+        {
+            // rpodder stores nothing, keeps `since` and reads the podcast
+            // again when due. With 0, episodes go on without a length.
+            return Err(failure);
+        }
+        {
+            let known = lock(&self.lengths);
+            for episode in &mut episodes {
+                episode.duration = known.get(&episode.id).map(i64::from);
+            }
+        }
+        if min > 0 {
+            let mut held = lock(&self.held);
+            episodes.retain(|e| match e.duration {
+                Some(seconds) => {
+                    held.remove(&e.id);
+                    seconds >= i64::from(min)
+                }
+                None => {
+                    held.entry(e.id.clone()).or_insert(now);
+                    false
+                }
+            });
         }
         // Newest first; undated ones (None) last.
         episodes.sort_by_key(|e| std::cmp::Reverse(e.released));
@@ -441,7 +682,7 @@ impl Provider for YtDlp {
 
     async fn resolve(&self, config: &Config, url: &str) -> Result<ProviderPodcast, ProviderError> {
         let target = urls::parse(url).ok_or_else(|| {
-            ProviderError::BadRequest("not a YouTube channel or video address".into())
+            ProviderError::BadRequest("not a YouTube channel, playlist or video address".into())
         })?;
         let youtube = &self.options.youtube;
         let (page, item) = match target {
@@ -451,6 +692,7 @@ impl Provider for YtDlp {
                 let id = self.channel_of_video(config, &video).await?;
                 (format!("{youtube}/channel/{id}/videos"), id)
             }
+            urls::Target::Playlist(id) => return self.resolve_playlist(config, &id).await,
         };
         let args = ["--flat-playlist", "--playlist-end", "1"];
         let json = self.dump(config, &args, &page, &item).await?;
@@ -510,6 +752,59 @@ mod tests {
             Some("https://yt3.example/900")
         );
         assert!(channel_podcast(&json!({"id": "PL123", "title": "a playlist"})).is_none());
+    }
+
+    fn config_of(value: serde_json::Value) -> Config {
+        let mut map = serde_json::Map::new();
+        map.insert("min_duration".into(), value);
+        Config(map)
+    }
+
+    #[test]
+    fn minimum_length_setting() {
+        assert_eq!(min_duration(&Config(serde_json::Map::new())), 300);
+        for (value, want) in [
+            (json!(0), 0),
+            (json!(-5), 0),
+            (json!(12.7), 12),
+            (json!(1e9), 86_400),
+            (json!("60"), 300),
+        ] {
+            assert_eq!(min_duration(&config_of(value.clone())), want, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_playlist_from_ytdlp_json() {
+        let json = json!({
+            "id": "PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4",
+            "title": " Lex Fridman Podcast ",
+            "description": "Conversations.",
+            "availability": "public",
+            "channel": "",
+            "uploader": "Lex Fridman",
+            "thumbnails": [
+                {"url": "https://i9.ytimg.com/pl_c/x/studio_square_thumbnail.jpg?sqp=a", "width": 240, "height": 240, "id": "0"},
+                {"url": "https://i9.ytimg.com/pl_c/x/studio_square_thumbnail.jpg?sqp=c", "width": 720, "height": 720, "id": "2"},
+                {"url": "https://i9.ytimg.com/pl_c/x/studio_square_thumbnail.jpg?sqp=b", "width": 480, "height": 480, "id": "1"}
+            ]
+        });
+        let podcast = playlist_podcast(&json).unwrap();
+        assert_eq!(podcast.id, "PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4");
+        assert_eq!(podcast.title, "Lex Fridman Podcast");
+        assert_eq!(podcast.author.as_deref(), Some("Lex Fridman"));
+        assert_eq!(podcast.description, "Conversations.");
+        assert!(podcast.image.as_deref().unwrap().ends_with("sqp=c"));
+        assert_eq!(
+            podcast.link.as_deref(),
+            Some("https://www.youtube.com/playlist?list=PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4")
+        );
+        assert!(playlist_podcast(&json!({"id": "UULFx", "title": "uploads"})).is_none());
+        let bare =
+            playlist_podcast(&json!({"id": "PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4", "title": "t"}))
+                .unwrap();
+        assert_eq!(bare.image, None);
+        assert_eq!(bare.author, None);
     }
 
     #[test]

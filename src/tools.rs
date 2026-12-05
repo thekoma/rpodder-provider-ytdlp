@@ -214,9 +214,10 @@ const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// Removes what calls killed mid-run left in `work` and `work/bin`: rpodder
 /// kills the process group on a timeout, so no `Drop` runs. That leaves
-/// cookies copies (`.cookies-*`), half-downloaded tools (`*.tmp`) and the
-/// 87 MB copies yt-dlp's one-file build unpacks into TMPDIR, the work dir
-/// (`_MEI*`). Only entries older than a day go, so a live call keeps its own.
+/// cookies copies (`.cookies-*`), half-downloaded tools (`*.tmp`), the
+/// per-run TMPDIRs (`.run-*.tmp`, where yt-dlp's one-file build unpacks its
+/// 87 MB) and the `_MEI*` copies 0.1.x unpacked loose in the work dir. Only
+/// entries older than a day go, so a live call keeps its own.
 pub async fn sweep(work: &Path) {
     let Some(cutoff) = SystemTime::now().checked_sub(LEFTOVER_AGE) else {
         return;
@@ -322,6 +323,10 @@ mod tests {
         std::fs::create_dir_all(path("bin")).unwrap();
         std::fs::create_dir_all(path("_MEI0001")).unwrap();
         std::fs::write(path("_MEI0001/python.so"), "x").unwrap();
+        for dir in [".run-1-0.tmp", ".run-1-1.tmp"] {
+            std::fs::create_dir_all(path(dir).join("_MEI1")).unwrap();
+            std::fs::write(path(dir).join("_MEI1/python.so"), "x").unwrap();
+        }
         for name in [
             ".cookies-1-2.txt",
             "bin/.yt-dlp-2026.11.23.7.8.tmp",
@@ -336,6 +341,7 @@ mod tests {
             "bin/.yt-dlp-2026.11.23.7.8.tmp",
             "keep.txt",
             "_MEI0001",
+            ".run-1-0.tmp",
         ] {
             std::fs::File::open(path(name))
                 .unwrap()
@@ -351,6 +357,8 @@ mod tests {
             "old partial tool"
         );
         assert!(!path("_MEI0001").exists(), "old unpack dir");
+        assert!(!path(".run-1-0.tmp").exists(), "old run directory");
+        assert!(path(".run-1-1.tmp").exists(), "a live run's directory");
         assert!(path(".cookies-3-4.txt").exists(), "a live call's cookies");
         assert!(path("keep.txt").exists(), "not a leftover");
     }

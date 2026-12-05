@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?playlist_id=PLtest0000000000000000000000000000"/>
+ <id>yt:playlist:PLtest0000000000000000000000000000</id>
+ <yt:playlistId>PLtest0000000000000000000000000000</yt:playlistId>
+ <title>Lex Fridman Podcast</title>
+ <author>
+  <name>Lex Fridman</name>
+  <uri>https://www.youtube.com/channel/UCSHZKyawb77ixDdsGog4iWA</uri>
+ </author>
+ <published>2018-08-01T00:00:00+00:00</published>
+ <entry>
+  <id>yt:video:PLvideo0001</id>
+  <yt:videoId>PLvideo0001</yt:videoId>
+  <title>Episode three</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=PLvideo0001"/>
+  <published>2026-11-28T20:00:00+00:00</published>
+  <media:group>
+   <media:description>The newest episode.</media:description>
+   <media:community><media:statistics views="100"/></media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:PLvideo0002</id>
+  <yt:videoId>PLvideo0002</yt:videoId>
+  <title>A one-minute clip</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=PLvideo0002"/>
+  <published>2026-11-27T20:00:00+00:00</published>
+  <media:group>
+   <media:description>A clip.</media:description>
+   <media:community><media:statistics views="100"/></media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:PLvideo0003</id>
+  <yt:videoId>PLvideo0003</yt:videoId>
+  <title>Episode two</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=PLvideo0003"/>
+  <published>2026-11-26T20:00:00+00:00</published>
+  <media:group>
+   <media:description>An older episode.</media:description>
+   <media:community><media:statistics views="100"/></media:community>
+  </media:group>
+ </entry>
+</feed>
