@@ -27,15 +27,15 @@ pub struct Asset {
 // into bin/, would avoid that at the cost of an unzip step.
 // renovate: datasource=github-release-attachments depName=yt-dlp/yt-dlp
 const YT_DLP_X86_64: Asset = Asset {
-    version: "2026.11.23",
+    version: "2026.12.12",
     file: "yt-dlp_linux",
-    sha256: "249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d",
+    sha256: "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
 };
 // renovate: datasource=github-release-attachments depName=yt-dlp/yt-dlp
 const YT_DLP_AARCH64: Asset = Asset {
-    version: "2026.11.23",
+    version: "2026.12.12",
     file: "yt-dlp_linux_aarch64",
-    sha256: "fb847a2e4a9ddc8cf5fcfb4bb7f42ba8969ecf72068def0278074f9d300bd13c",
+    sha256: "13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a",
 };
 // renovate: datasource=github-release-attachments depName=quickjs-ng/quickjs
 const QJS_X86_64: Asset = Asset {
